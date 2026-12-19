@@ -58,12 +58,12 @@ python evals/run_evals.py
 
 Measured live via `python scripts/verify.py` (`5/5` unit tests) and `python evals/run_evals.py` (`6/6` golden cases passing):
 
-| Metric (v1.1) | Measured Result |
+| Metric (v1.1 — Tier 1 Compiled Glossary Cache) | Measured Result |
 | --- | --- |
 | Golden Eval Pass Rate (`T1`–`T6`) | **6/6 PASS** |
-| Translation Latency (500 runs, p50 / p95 / mean) | **0.2918 ms** / **0.4593 ms** / **0.3190 ms** |
-| Tier 0 Bypass Latency | **0.0144 ms** |
-| Non-Destructive Anchor Idempotency (`AGENTS.md`) | **2.0209 ms** (`0` byte loss) |
+| Tier 1 Translation Latency (500 runs, p50 / p95 / mean) | **0.2279 ms** / **0.4050 ms** / **0.2506 ms** |
+| Tier 0 Bypass Latency | **0.0118 ms** |
+| Non-Destructive Anchor Idempotency (`AGENTS.md`) | **1.8850 ms** (`0` byte loss) |
 
 ## Documentation
 

@@ -1,4 +1,4 @@
-"""Raw-to-Pro prompt translation engine v1.1: multi-role memory, 3-tier triage, lazy glossaries & history log."""
+"""Raw-to-Pro prompt translation engine v1.1: mtime-cached compiled glossaries, 3-tier triage, multi-role memory & history log."""
 
 from __future__ import annotations
 
@@ -39,15 +39,28 @@ ROLE_GLOSSARY_MAP: dict[str, str] = {
     "llm": "ai-engineering.md",
 }
 
-TIER0_PATTERNS: tuple[str, ...] = (
-    r"^(fix typo|rename |change the .*\bfrom\b.*\bto\b|run tests|git status|git diff|update padding|swap color)\b",
-    r"^\s*change\s+.+\s+from\s+\S+\s+to\s+\S+\.?\s*$",
+_TIER0_COMPILED: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"^(fix typo|rename |change the .*\bfrom\b.*\bto\b|run tests|git status|git diff|update padding|swap color)\b",
+        flags=re.IGNORECASE,
+    ),
+    re.compile(r"^\s*change\s+.+\s+from\s+\S+\s+to\s+\S+\.?\s*$", flags=re.IGNORECASE),
 )
 
-TIER2_SIGNALS: tuple[str, ...] = (
-    r"\b(drop-off|drop off|funnel|architecture|migrate|redesign|multi-step|tradeoff|conflicting)\b",
-    r"\b(and also|plus we need|not sure whether|either .* or)\b",
+_TIER2_COMPILED: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\b(drop-off|drop off|funnel|architecture|migrate|redesign|multi-step|tradeoff|conflicting)\b",
+        flags=re.IGNORECASE,
+    ),
+    re.compile(r"\b(and also|plus we need|not sure whether|either .* or)\b", flags=re.IGNORECASE),
 )
+
+_SENTENCE_SPLIT_RE = re.compile(r"[.!?]+")
+_ROLE_TOKEN_RE = re.compile(r"[^a-z0-9-]+")
+_PIPE_SPLIT_RE = re.compile(r"(?<!\\)\|")
+
+# mtime-keyed cache: Path -> (mtime_ns, [(compiled_pattern, technical_term, guardrail), ...])
+_COMPILED_GLOSSARY_CACHE: dict[Path, tuple[int, list[tuple[re.Pattern[str], str, str]]]] = {}
 
 
 def parse_glossary_markdown(path: Path) -> list[tuple[str, str, str]]:
@@ -59,19 +72,45 @@ def parse_glossary_markdown(path: Path) -> list[tuple[str, str, str]]:
         stripped = line.strip()
         if not stripped.startswith("|") or stripped.startswith("| ---") or "Raw Phrase Pattern" in stripped:
             continue
-        cells = [c.strip() for c in re.split(r"(?<!\\)\|", stripped.strip("|"))]
+        cells = [c.strip() for c in _PIPE_SPLIT_RE.split(stripped.strip("|"))]
         if len(cells) >= 2 and cells[0] and cells[1]:
             guardrail = cells[2] if len(cells) >= 3 else ""
             entries.append((cells[0], cells[1], guardrail))
     return entries
 
 
+def _load_compiled_glossary(path: Path) -> list[tuple[re.Pattern[str], str, str]]:
+    """Return mtime-cached compiled regex entries for a glossary markdown file."""
+    if not path.exists():
+        _COMPILED_GLOSSARY_CACHE.pop(path, None)
+        return []
+    mtime_ns = path.stat().st_mtime_ns
+    cached = _COMPILED_GLOSSARY_CACHE.get(path)
+    if cached is not None and cached[0] == mtime_ns:
+        return cached[1]
+
+    compiled: list[tuple[re.Pattern[str], str, str]] = []
+    for raw_pattern, technical_term, guardrail in parse_glossary_markdown(path):
+        regex = rf"\b({raw_pattern.replace(chr(92) + '|', '|')})\b"
+        compiled.append((re.compile(regex, flags=re.IGNORECASE), technical_term, guardrail))
+    _COMPILED_GLOSSARY_CACHE[path] = (mtime_ns, compiled)
+    return compiled
+
+
 def lazy_load_glossary(role: str, project_dir: Path | None = None) -> tuple[list[tuple[str, str, str]], list[str]]:
     """Lazy-load ONLY matching seed glossaries for `role` plus any local custom glossary."""
     entries: list[tuple[str, str, str]] = []
     loaded_sources: list[str] = []
+    for path, source_name in _resolve_glossary_paths(role, project_dir):
+        entries.extend(parse_glossary_markdown(path))
+        loaded_sources.append(source_name)
+    return entries, loaded_sources
 
-    tokens = [t for t in re.split(r"[^a-z0-9-]+", role.lower()) if t]
+
+def _resolve_glossary_paths(role: str, project_dir: Path | None = None) -> list[tuple[Path, str]]:
+    """Resolve matching seed and local glossary file paths for `role`."""
+    resolved: list[tuple[Path, str]] = []
+    tokens = [t for t in _ROLE_TOKEN_RE.split(role.lower()) if t]
     if "fullstack" in tokens or ("full" in tokens and "stack" in tokens):
         tokens.extend(["frontend", "backend"])
 
@@ -82,8 +121,7 @@ def lazy_load_glossary(role: str, project_dir: Path | None = None) -> tuple[list
             seen_files.add(fname)
             gpath = GLOSSARIES_DIR / fname
             if gpath.exists():
-                entries.extend(parse_glossary_markdown(gpath))
-                loaded_sources.append(fname)
+                resolved.append((gpath, fname))
 
     if project_dir is not None:
         for candidate in (
@@ -91,10 +129,8 @@ def lazy_load_glossary(role: str, project_dir: Path | None = None) -> tuple[list
             project_dir / ".translator-glossary.md",
         ):
             if candidate.exists():
-                entries.extend(parse_glossary_markdown(candidate))
-                loaded_sources.append(candidate.name)
-
-    return entries, loaded_sources
+                resolved.append((candidate, candidate.name))
+    return resolved
 
 
 def classify_triage_tier(raw_prompt: str) -> str:
@@ -102,15 +138,16 @@ def classify_triage_tier(raw_prompt: str) -> str:
     cleaned = " ".join(raw_prompt.strip().split())
     words = cleaned.split()
 
-    for pattern in TIER0_PATTERNS:
-        if re.search(pattern, cleaned, flags=re.IGNORECASE) and len(words) <= 14:
-            return "Tier 0 - Bypass"
+    if len(words) <= 14:
+        for compiled in _TIER0_COMPILED:
+            if compiled.search(cleaned):
+                return "Tier 0 - Bypass"
 
-    sentence_count = len([s for s in re.split(r"[.!?]+", cleaned) if s.strip()])
+    sentence_count = len([s for s in _SENTENCE_SPLIT_RE.split(cleaned) if s.strip()])
     if len(words) >= 35 or sentence_count >= 4:
         return "Tier 2 - Complex"
-    for pattern in TIER2_SIGNALS:
-        if re.search(pattern, cleaned, flags=re.IGNORECASE):
+    for compiled in _TIER2_COMPILED:
+        if compiled.search(cleaned):
             return "Tier 2 - Complex"
 
     return "Tier 1 - Standard"
@@ -170,7 +207,7 @@ def translate_prompt(
     log_history: bool = True,
     auto_update_profile: bool = True,
 ) -> TranslatedSpec:
-    """Translate a raw prompt into Canonical Output Contract v1.0 with auto-memory & history logging."""
+    """Translate a raw prompt into Canonical Output Contract v1.0 with cached Tier 1 fast-path."""
     cleaned = " ".join(raw_prompt.strip().split())
     if not cleaned:
         raise ValueError("raw_prompt must be non-empty")
@@ -204,19 +241,22 @@ def translate_prompt(
             append_prompt_history(project_dir, spec)
         return spec
 
-    glossary_entries, loaded_sources = lazy_load_glossary(resolved_role, project_dir=project_dir)
+    glossary_paths = _resolve_glossary_paths(resolved_role, project_dir=project_dir)
+    loaded_sources = [name for _, name in glossary_paths]
     upgrades: list[TermUpgrade] = []
     guardrails: list[str] = []
     seen_terms: set[str] = set()
 
-    for raw_pattern, technical_term, guardrail in glossary_entries:
-        regex = rf"\b({raw_pattern.replace(chr(92) + '|', '|')})\b"
-        match = re.search(regex, cleaned, flags=re.IGNORECASE)
-        if match and technical_term not in seen_terms:
-            seen_terms.add(technical_term)
-            upgrades.append(TermUpgrade(raw=match.group(0), pro=technical_term, guardrail=guardrail))
-            if guardrail and guardrail not in guardrails:
-                guardrails.append(guardrail)
+    for gpath, _ in glossary_paths:
+        for compiled_re, technical_term, guardrail in _load_compiled_glossary(gpath):
+            if technical_term in seen_terms:
+                continue
+            match = compiled_re.search(cleaned)
+            if match:
+                seen_terms.add(technical_term)
+                upgrades.append(TermUpgrade(raw=match.group(0), pro=technical_term, guardrail=guardrail))
+                if guardrail and guardrail not in guardrails:
+                    guardrails.append(guardrail)
 
     if upgrades:
         pro_list = "; ".join(u.pro for u in upgrades)
@@ -241,7 +281,7 @@ def translate_prompt(
         "Observable behavior verified via automated tests or deterministic checks before completion.",
     ]
     if "frontend-motion.md" in loaded_sources:
-        verification.append("Verify 60fps compositor-only motion, prefers-reduced-motion, and mobile/desktop viewports.")
+        verification.append("Verify 60fps compositor-only motion, prefers-reduced-motion, and 375px-1440px viewports.")
     if "backend-systems.md" in loaded_sources:
         verification.append("Verify duplicate requests/events are deduplicated atomically with zero side-effect replay.")
     if "product-growth.md" in loaded_sources:
@@ -254,7 +294,7 @@ def translate_prompt(
             "Are there hard constraints (budget, stack, latency, or existing data) that must not change?",
         ]
 
-    domain_tags = sorted({t for t in re.split(r"[^a-z0-9-]+", resolved_role.lower()) if t})
+    domain_tags = sorted({t for t in _ROLE_TOKEN_RE.split(resolved_role.lower()) if t})
     spec = TranslatedSpec(
         role=resolved_role,
         raw_prompt=cleaned,
