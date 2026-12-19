@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "raw-prompt-translator"
+version = "1.1.0"
+description = "Global, role-agnostic Raw-to-Pro Prompt Translator v1.1 with auto-updating multi-role memory, lazy glossaries, and prompt history logging."
+readme = "README.md"
+license = {text = "MIT"}
+authors = [{name = "Chethankumar443", email = "chethankumar.ulavi.00075@gmail.com"}]
+requires-python = ">=3.11"
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/Chethankumar443/Prompt-Creation..git"
+
+[project.scripts]
+prompt-translator = "prompt_translator.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
