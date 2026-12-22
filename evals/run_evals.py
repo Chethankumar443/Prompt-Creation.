@@ -49,8 +49,13 @@ def main() -> int:
     s5 = translate_prompt(
         "We need to redesign our checkout architecture and also migrate auth while solving funnel drop-off across mobile and web.",
         role="Fullstack",
+        mode="Auto-Execute",
     )
-    ok5 = s5.triage_tier == "Tier 2 - Complex" and 1 <= len(s5.clarifying_questions) <= 3
+    ok5 = (
+        s5.triage_tier == "Tier 2 - Complex"
+        and s5.requires_confirmation is True
+        and 1 <= len(s5.clarifying_questions) <= 3
+    )
     results.append(("T5_tier2_complex", ok5, f"questions={len(s5.clarifying_questions)}"))
 
     # T6: Idempotent non-destructive anchor injection + multi-role profile + prompt-history.md log

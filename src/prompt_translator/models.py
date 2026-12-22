@@ -52,6 +52,7 @@ class TranslatedSpec:
     verification_criteria: list[str] = field(default_factory=list)
     clarifying_questions: list[str] = field(default_factory=list)
     bypassed: bool = False
+    requires_confirmation: bool = False
     status: str = "draft"
     contract_version: str = "1.0"
     id: str = field(default_factory=new_uuid)
@@ -73,6 +74,13 @@ class TranslatedSpec:
             raise ValueError("refined_spec must be non-empty for non-bypassed specs")
         if len(self.clarifying_questions) > 3:
             raise ValueError("clarifying_questions must not exceed 3 items")
+        if self.triage_tier == "Tier 2 - Complex":
+            if not self.requires_confirmation:
+                raise ValueError("Tier 2 - Complex must always require confirmation regardless of mode")
+            if not self.clarifying_questions:
+                raise ValueError("Tier 2 - Complex must include 1 to 3 targeted clarifying questions")
+        if self.bypassed and self.requires_confirmation:
+            raise ValueError("Tier 0 - Bypass must not require confirmation")
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to the canonical v1.0 JSON schema."""
@@ -86,6 +94,7 @@ class TranslatedSpec:
             "triage_tier": self.triage_tier,
             "execution_mode": self.execution_mode,
             "bypassed": self.bypassed,
+            "requires_confirmation": self.requires_confirmation,
             "raw_prompt": self.raw_prompt,
             "objective": self.objective,
             "refined_spec": self.refined_spec,

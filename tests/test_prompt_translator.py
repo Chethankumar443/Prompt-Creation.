@@ -107,3 +107,16 @@ class TestPromptTranslator(unittest.TestCase):
 
             review = review_prompt(root, "deploy kubernetes microservices with kafka for a portfolio", role="backend")
             self.assertEqual(review.verdict, "REDESIGN")
+
+    def test_tier2_always_pauses_even_in_auto_execute_with_targeted_questions(self) -> None:
+        spec = translate_prompt(
+            "We need to redesign our checkout architecture and also migrate auth, and I am not sure whether to keep sessions or switch to JWT while fixing funnel drop-off.",
+            role="Fullstack",
+            mode="Auto-Execute",
+        )
+        self.assertEqual(spec.triage_tier, "Tier 2 - Complex")
+        self.assertTrue(spec.requires_confirmation)
+        self.assertEqual(len(spec.clarifying_questions), 3)
+        md = format_spec_markdown(spec)
+        self.assertIn("PAUSE for confirmation before executing", md)
+        self.assertTrue(spec.to_dict()["requires_confirmation"])

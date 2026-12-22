@@ -198,6 +198,37 @@ def init_role_anchor(
     return anchor_file
 
 
+def _build_tier2_questions(cleaned: str, loaded_sources: list[str]) -> list[str]:
+    """Generate 1 to 3 targeted clarifying questions based on detected Tier 2 ambiguity signals."""
+    questions: list[str] = []
+    lower = cleaned.lower()
+
+    if re.search(r"\b(either .* or|not sure whether|conflicting|tradeoff|vs\.?)\b", lower):
+        questions.append(
+            "Which competing requirement or option takes precedence if we cannot satisfy both in v1?"
+        )
+    if re.search(r"\b(architecture|migrate|redesign|rewrite|replace)\b", lower):
+        questions.append(
+            "What hard constraints (zero downtime, existing schema/data preservation, or fixed stack) must remain unbroken during the change?"
+        )
+    if (
+        re.search(r"\b(and also|plus we need|multi-step)\b", lower)
+        or len(cleaned.split()) >= 35
+        or len([s for s in _SENTENCE_SPLIT_RE.split(cleaned) if s.strip()]) >= 4
+    ):
+        questions.append(
+            "This spans multiple workstreams?which single vertical slice should we ship and verify first?"
+        )
+    if re.search(r"\b(drop-off|drop off|funnel|conversion|activation)\b", lower) or "product-growth.md" in loaded_sources:
+        questions.append(
+            "Which primary user metric (e.g., activation rate, checkout completion, or TTFV) defines success?"
+        )
+
+    if not questions:
+        questions.append("What single measurable outcome defines success for this change?")
+    return questions[:3]
+
+
 def translate_prompt(
     raw_prompt: str,
     role: str = "auto",
@@ -235,6 +266,7 @@ def translate_prompt(
             triage_tier=tier,
             execution_mode=resolved_mode,
             bypassed=True,
+            requires_confirmation=False,
         )
         spec.validate()
         if project_dir is not None and log_history:
@@ -289,10 +321,10 @@ def translate_prompt(
 
     questions: list[str] = []
     if tier == "Tier 2 - Complex":
-        questions = [
-            "What is the single primary metric or user outcome that defines success for v1?",
-            "Are there hard constraints (budget, stack, latency, or existing data) that must not change?",
-        ]
+        questions = _build_tier2_questions(cleaned, loaded_sources)
+        requires_confirmation = True
+    else:
+        requires_confirmation = resolved_mode == "Auto-Confirm"
 
     domain_tags = sorted({t for t in _ROLE_TOKEN_RE.split(resolved_role.lower()) if t})
     spec = TranslatedSpec(
@@ -308,6 +340,7 @@ def translate_prompt(
         verification_criteria=verification,
         clarifying_questions=questions,
         bypassed=False,
+        requires_confirmation=requires_confirmation,
     )
     spec.validate()
     if project_dir is not None and log_history:
@@ -320,11 +353,17 @@ def format_spec_markdown(spec: TranslatedSpec) -> str:
     if spec.bypassed:
         return f"[Tier 0 - Bypass] Execute directly: {spec.raw_prompt}"
 
+    confirm_line = (
+        "Yes ? PAUSE for confirmation before executing (Tier 2 always pauses regardless of mode)."
+        if spec.triage_tier == "Tier 2 - Complex"
+        else ("Yes ? wait for confirmation (`Auto-Confirm`)." if spec.requires_confirmation else "No ? proceed (`Auto-Execute`).")
+    )
     lines = [
         "### Translated Prompt",
         f"- **Contract Version:** {spec.contract_version}",
         f"- **Active Role:** {spec.role}",
         f"- **Triage Tier:** {spec.triage_tier}",
+        f"- **Requires Confirmation:** {confirm_line}",
         f"- **Objective:** {spec.objective}",
         "",
         "**Refined Specification:**",
